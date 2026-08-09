@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from threading import RLock
-from typing import Annotated, Any, TypedDict
+from typing import Annotated, Any, Required, TypedDict
 
 
 logger = logging.getLogger(__name__)
@@ -144,7 +144,15 @@ class IdalibSessionInfo(TypedDict):
     metadata: dict[str, Any]
 
 
-class IdalibSessionListInfo(IdalibSessionInfo, total=False):
+class IdalibSessionListInfo(TypedDict, total=False):
+    session_id: Required[str | None]
+    input_path: Required[str | None]
+    idb_path: Required[str | None]
+    filename: Required[str]
+    created_at: Required[str]
+    last_accessed: Required[str]
+    is_analyzing: Required[bool]
+    metadata: Required[dict[str, Any]]
     is_active: bool
     busy: bool
     backend: str
@@ -507,6 +515,34 @@ class IdalibSupervisor:
     def _normalize_input_path(self, input_path: str) -> str:
         path = Path(input_path)
         if not path.exists():
+            if path.suffix.lower() in (".i64", ".idb"):
+                requested_key = self._path_key(str(path))
+                try:
+                    instances = _discovery.discover_instances()
+                except Exception:
+                    instances = []
+                for instance in instances:
+                    idb_path = str(instance.get("idb_path") or "")
+                    if not idb_path:
+                        continue
+                    try:
+                        idb_key = self._path_key(idb_path)
+                    except Exception:
+                        idb_key = os.path.normcase(idb_path)
+                    if idb_key != requested_key:
+                        continue
+                    recovered = self._discovered_input_path(instance)
+                    if recovered:
+                        logger.info(
+                            "Resolved IDA database path %s to original input %s",
+                            input_path,
+                            recovered,
+                        )
+                        return recovered
+                raise FileNotFoundError(
+                    f"IDA database path is not an input file: {input_path}. "
+                    "Pass the original binary path from idb_list.input_path."
+                )
             raise FileNotFoundError(f"Input file not found: {input_path}")
         return str(path.resolve())
 
@@ -540,14 +576,19 @@ class IdalibSupervisor:
             instance_backend = _discovered_instance_backend(instance)
             if backend is not None and instance_backend != backend:
                 continue
-            idb_path = str(instance.get("idb_path") or "")
-            if not idb_path:
-                continue
-            try:
-                idb_key = self._path_key(idb_path)
-            except Exception:
-                idb_key = os.path.normcase(idb_path)
-            if idb_key in candidates:
+            instance_paths = {
+                str(instance.get("input_path") or ""),
+                str(instance.get("idb_path") or ""),
+            }
+            instance_keys = set()
+            for instance_path in instance_paths:
+                if not instance_path:
+                    continue
+                try:
+                    instance_keys.add(self._path_key(instance_path))
+                except Exception:
+                    instance_keys.add(os.path.normcase(instance_path))
+            if candidates.intersection(instance_keys):
                 matches.append(instance)
 
         if len(matches) > 1:
@@ -556,6 +597,28 @@ class IdalibSupervisor:
                 resolved_path,
             )
         return matches[0] if matches else None
+
+    def _discovered_input_path(self, instance: dict[str, Any]) -> str | None:
+        input_path = str(instance.get("input_path") or "")
+        if input_path:
+            return input_path
+
+        idb_path = str(instance.get("idb_path") or "")
+        if not idb_path:
+            return None
+
+        idb = Path(idb_path)
+        candidates = []
+        binary = str(instance.get("binary") or "")
+        if binary:
+            candidates.append(idb.parent / binary)
+        if idb.suffix.lower() in (".i64", ".idb"):
+            candidates.append(idb.with_suffix(""))
+
+        for candidate in candidates:
+            if candidate.is_file():
+                return str(candidate.resolve())
+        return None
 
     def _register_session_locked(self, session: WorkerSession, resolved_path: str) -> None:
         self.sessions[session.session_id] = session
@@ -739,12 +802,17 @@ class IdalibSupervisor:
 
     def _make_gui_session(self, resolved_path: str, session_id: str, instance: dict[str, Any]) -> WorkerSession:
         idb_path = str(instance.get("idb_path") or resolved_path)
-        filename = Path(idb_path).name or Path(resolved_path).name
+        input_path = self._discovered_input_path(instance) or resolved_path
+        filename = Path(input_path).name or Path(idb_path).name
         return WorkerSession(
             session_id=session_id,
-            input_path=idb_path,
+            input_path=input_path,
             filename=filename,
-            metadata={"backend": "gui", "requested_path": resolved_path},
+            metadata={
+                "backend": "gui",
+                "requested_path": resolved_path,
+                "idb_path": idb_path,
+            },
             host=str(instance.get("host") or "127.0.0.1"),
             port=int(instance.get("port") or 0),
             process=None,
@@ -965,7 +1033,12 @@ class IdalibSupervisor:
         return existing_session
 
     def _resolve_gui_fallback_path(self, session: WorkerSession) -> str:
-        candidates = [session.input_path]
+        candidates = []
+        idb_path = session.metadata.get("idb_path")
+        if isinstance(idb_path, str) and idb_path:
+            candidates.append(idb_path)
+        if session.input_path not in candidates:
+            candidates.append(session.input_path)
         requested_path = session.metadata.get("requested_path")
         if isinstance(requested_path, str) and requested_path and requested_path not in candidates:
             candidates.append(requested_path)
@@ -1157,6 +1230,7 @@ class IdalibSupervisor:
         )
         state = self._health_state(health)
         entry = session.to_list_dict(active=state != "dead")
+        entry["idb_path"] = str(session.metadata.get("idb_path") or "") or None
         entry["busy"] = state == "busy"
         return entry
 
@@ -1191,11 +1265,14 @@ class IdalibSupervisor:
                 reachable = False
             backend = _discovered_instance_backend(inst)
             pid = int(inst["pid"]) if inst.get("pid") is not None else None
+            input_path = self._discovered_input_path(inst)
             unadopted.append(
                 {
-                    "session_id": "",
-                    "input_path": idb_path,
-                    "filename": Path(idb_path).name if idb_path else "",
+                    "session_id": None,
+                    "input_path": input_path,
+                    "idb_path": idb_path or None,
+                    "filename": str(inst.get("binary") or "")
+                    or (Path(input_path).name if input_path else Path(idb_path).name),
                     "created_at": str(inst.get("started_at", "")),
                     "last_accessed": "",
                     "is_analyzing": False,
@@ -1287,7 +1364,10 @@ def _jsonrpc_error(request_id: Any, code: int, message: str) -> dict | None:
 
 @mcp.tool
 def idb_open(
-    input_path: Annotated[str, "Path to the binary file to analyze"],
+    input_path: Annotated[
+        str,
+        "Path to the original binary/input file to analyze. When using idb_list, pass its input_path field; never pass idb_path (.i64/.idb).",
+    ],
     mode: Annotated[
         str,
         "How to open: prefer_headless (default; idalib worker, ignore GUI), "
@@ -1330,7 +1410,15 @@ def idb_open(
 
 @mcp.tool
 def idb_list() -> IdalibListResult:
-    """List adopted sessions and discovered GUI/worker instances not yet opened through idb_open."""
+    """List adopted sessions and discovered GUI/worker instances.
+
+    Discovered instances that have not been adopted by this supervisor have
+    ``session_id`` set to ``None``. Call ``idb_open`` with the matching input
+    path and ``mode="prefer_gui"`` to create an adopted session ID before
+    calling database tools. ``input_path`` is the original file accepted by
+    ``idb_open``; ``idb_path`` is the IDA database path and must not be passed
+    to ``idb_open``.
+    """
     sup = _require_supervisor()
     try:
         sessions = sup.list_sessions()

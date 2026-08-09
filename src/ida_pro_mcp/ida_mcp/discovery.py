@@ -33,6 +33,7 @@ class InstanceInfo(TypedDict, total=False):
     port: int
     pid: int
     binary: str
+    input_path: str
     idb_path: str
     started_at: str
     backend: str  # "gui" or "worker"
@@ -53,7 +54,13 @@ def _instance_file_path(port: int) -> str:
 
 
 def register_instance(
-    host: str, port: int, pid: int, binary: str, idb_path: str, backend: str = "gui"
+    host: str,
+    port: int,
+    pid: int,
+    binary: str,
+    idb_path: str,
+    backend: str = "gui",
+    input_path: str = "",
 ) -> str:
     """Write an instance registration file. Returns the file path."""
     info: InstanceInfo = {
@@ -61,6 +68,7 @@ def register_instance(
         "port": port,
         "pid": pid,
         "binary": binary,
+        "input_path": input_path,
         "idb_path": idb_path,
         "started_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "backend": backend,

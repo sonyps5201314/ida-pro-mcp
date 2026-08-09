@@ -442,6 +442,8 @@ def test_idb_list_includes_unadopted_gui_instances(tmp_path, monkeypatch):
 
     extra_idb = tmp_path / "other.bin.i64"
     extra_idb.write_bytes(b"idb")
+    extra_input = tmp_path / "other.bin"
+    extra_input.write_bytes(b"binary")
     monkeypatch.setattr(
         supmod._discovery,
         "discover_instances",
@@ -451,6 +453,7 @@ def test_idb_list_includes_unadopted_gui_instances(tmp_path, monkeypatch):
                 "port": 31337,
                 "pid": 1234,
                 "binary": "other.bin",
+                "input_path": str(extra_input),
                 "idb_path": str(extra_idb),
                 "started_at": "now",
             }
@@ -464,8 +467,86 @@ def test_idb_list_includes_unadopted_gui_instances(tmp_path, monkeypatch):
     unadopted = [entry for entry in listed if not entry["adopted"]]
     assert len(unadopted) == 1
     assert unadopted[0]["backend"] == "gui"
-    assert unadopted[0]["input_path"] == str(extra_idb)
+    assert unadopted[0]["input_path"] == str(extra_input)
+    assert unadopted[0]["idb_path"] == str(extra_idb)
     assert unadopted[0]["pid"] == 1234
+    assert unadopted[0]["session_id"] is None
+
+
+def test_idb_list_recovers_legacy_gui_input_path_from_idb(tmp_path, monkeypatch):
+    input_path = tmp_path / "legacy.exe"
+    input_path.write_bytes(b"binary")
+    idb_path = tmp_path / "legacy.exe.i64"
+    monkeypatch.setattr(
+        supmod._discovery,
+        "discover_instances",
+        lambda: [
+            {
+                "host": "127.0.0.1",
+                "port": 31337,
+                "pid": 1234,
+                "binary": "legacy.exe",
+                "idb_path": str(idb_path),
+                "started_at": "now",
+            }
+        ],
+    )
+    monkeypatch.setattr(supmod._discovery, "probe_instance", lambda *_args, **_kwargs: True)
+
+    listed = _FakeSupervisor().list_sessions()
+
+    assert listed[0]["input_path"] == str(input_path.resolve())
+    assert listed[0]["idb_path"] == str(idb_path)
+
+
+def test_idb_list_does_not_offer_unrecoverable_idb_as_input_path(tmp_path, monkeypatch):
+    idb_path = tmp_path / "missing.exe.i64"
+    monkeypatch.setattr(
+        supmod._discovery,
+        "discover_instances",
+        lambda: [
+            {
+                "host": "127.0.0.1",
+                "port": 31337,
+                "pid": 1234,
+                "binary": "missing.exe",
+                "idb_path": str(idb_path),
+                "started_at": "now",
+            }
+        ],
+    )
+    monkeypatch.setattr(supmod._discovery, "probe_instance", lambda *_args, **_kwargs: True)
+
+    listed = _FakeSupervisor().list_sessions()
+
+    assert listed[0]["input_path"] is None
+    assert listed[0]["idb_path"] == str(idb_path)
+
+
+def test_open_session_recovers_original_input_from_missing_idb_path(tmp_path, monkeypatch):
+    input_path = tmp_path / "recover.exe"
+    input_path.write_bytes(b"binary")
+    idb_path = tmp_path / "recover.exe.i64"
+    monkeypatch.setattr(
+        supmod._discovery,
+        "discover_instances",
+        lambda: [
+            {
+                "host": "127.0.0.1",
+                "port": 31337,
+                "pid": 1234,
+                "binary": "recover.exe",
+                "input_path": str(input_path),
+                "idb_path": str(idb_path),
+                "started_at": "now",
+            }
+        ],
+    )
+    monkeypatch.setattr(supmod._discovery, "probe_instance", lambda *_args, **_kwargs: True)
+
+    sup = _FakeSupervisor()
+
+    assert sup._normalize_input_path(str(idb_path)) == str(input_path.resolve())
 
 
 def test_idb_list_reports_unadopted_worker_instances_as_workers(tmp_path, monkeypatch):

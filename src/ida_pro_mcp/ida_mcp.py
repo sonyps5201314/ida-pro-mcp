@@ -315,12 +315,14 @@ class MCP(idaapi.plugin_t):
             import idc
             import ida_nalt
             binary = ida_nalt.get_root_filename() or ""
+            input_path = ida_nalt.get_input_file_path() or ""
             idb_path = idc.get_idb_path() or ""
             file_path = register_instance(
                 host=self.host,
                 port=port,
                 pid=os.getpid(),
                 binary=binary,
+                input_path=input_path,
                 idb_path=idb_path,
             )
             self._registered_port = port
@@ -342,5 +344,4 @@ class MCP(idaapi.plugin_t):
 
 def PLUGIN_ENTRY():
     return MCP()
-
 

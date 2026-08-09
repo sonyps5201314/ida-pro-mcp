@@ -50,8 +50,17 @@ def _patched_instances_dir(path):
 def test_register_unregister_roundtrip():
     """register_instance creates a file that unregister_instance removes."""
     with _tmp_instances_dir():
-        path = discovery.register_instance("127.0.0.1", 55000, os.getpid(), "test.exe", "/tmp/test.idb")
+        path = discovery.register_instance(
+            "127.0.0.1",
+            55000,
+            os.getpid(),
+            "test.exe",
+            "/tmp/test.idb",
+            input_path="/tmp/test.exe",
+        )
         assert os.path.isfile(path)
+        with open(path, "r", encoding="utf-8") as f:
+            assert json.load(f)["input_path"] == "/tmp/test.exe"
         assert discovery.unregister_instance(55000) is True
         assert not os.path.isfile(path)
 
