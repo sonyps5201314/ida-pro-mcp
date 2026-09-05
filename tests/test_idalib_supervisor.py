@@ -1587,3 +1587,168 @@ def test_open_session_still_raises_when_no_concurrent_winner(tmp_path):
     sup = _FailingOpen()
     with pytest.raises(RuntimeError, match="Failed to open database"):
         sup.open_session(str(binary.resolve()))
+
+
+def test_partial_database_paths_replaces_suffix_for_idb_and_i64(tmp_path):
+    i64_parts = supmod.IdalibSupervisor._partial_database_paths(str(tmp_path / "demo.i64"))
+    idb_parts = supmod.IdalibSupervisor._partial_database_paths(str(tmp_path / "demo.idb"))
+    exe_parts = supmod.IdalibSupervisor._partial_database_paths(str(tmp_path / "demo.exe"))
+
+    assert [p.name for p in i64_parts] == ["demo.id0", "demo.id1", "demo.id2", "demo.nam", "demo.til"]
+    assert [p.name for p in idb_parts] == ["demo.id0", "demo.id1", "demo.id2", "demo.nam", "demo.til"]
+    assert [p.name for p in exe_parts] == [
+        "demo.exe.id0",
+        "demo.exe.id1",
+        "demo.exe.id2",
+        "demo.exe.nam",
+        "demo.exe.til",
+    ]
+
+
+def test_cleanup_partial_database_retries_transient_permission_error(tmp_path, monkeypatch):
+    sample = tmp_path / "locked.exe"
+    sample.write_bytes(b"bin")
+    id0 = tmp_path / "locked.exe.id0"
+    id0.write_bytes(b"locked")
+
+    real_unlink = Path.unlink
+    attempts = 0
+
+    def flaky_unlink(self, *args, **kwargs):
+        nonlocal attempts
+        if self == id0 and attempts < 2:
+            attempts += 1
+            raise PermissionError("file in use")
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", flaky_unlink)
+    monkeypatch.setattr(supmod.time, "sleep", lambda _s: None)
+
+    supmod.IdalibSupervisor._cleanup_partial_database(str(sample), retry_timeout=1.0)
+
+    assert attempts == 2
+    assert not id0.exists()
+
+
+def test_close_session_gracefully_closes_owned_worker_without_terminate(tmp_path):
+    sample = tmp_path / "sample.bin"
+    sample.write_bytes(b"x")
+
+    class _GracefulProcess(_FakeProcess):
+        def __init__(self):
+            self.terminated = False
+            self.waited = False
+
+        def terminate(self):
+            self.terminated = True
+            super().terminate()
+
+        def wait(self, timeout=None):
+            self.waited = True
+            self.returncode = 0
+            return 0
+
+    class _GracefulSupervisor(_FakeSupervisor):
+        def _spawn_worker(self):
+            worker = super()._spawn_worker()
+            worker.process = _GracefulProcess()
+            return worker
+
+        def call_worker_tool(self, worker, name, arguments=None, *, timeout=None):
+            if name == "idb_close":
+                self.tool_calls.append((name, arguments))
+                return {"success": True, "closed": True, "saved": arguments["save"], "shutdown": True}
+            return super().call_worker_tool(worker, name, arguments, timeout=timeout)
+
+    sup = _GracefulSupervisor()
+    session = sup.open_session(str(sample), session_id="sample")
+    result = sup.close_session("sample", save=True)
+
+    assert result["success"] is True
+    assert result["saved"] is True
+    assert result["worker_closed"] is True
+    assert ("idb_save", None) in sup.tool_calls
+    assert ("idb_close", {"save": False, "shutdown": True}) in sup.tool_calls
+    assert session.process.terminated is False
+    assert session.process.waited is True
+
+
+def test_close_session_force_closes_adopted_worker_only_when_requested(tmp_path):
+    sample = tmp_path / "sample.bin"
+    sample.write_bytes(b"x")
+
+    class _GracefulSupervisor(_FakeSupervisor):
+        def call_worker_tool(self, worker, name, arguments=None, *, timeout=None):
+            if name == "idb_close":
+                self.tool_calls.append((name, arguments))
+                return {"success": True, "closed": True, "saved": arguments["save"], "shutdown": True}
+            return super().call_worker_tool(worker, name, arguments, timeout=timeout)
+
+    sup = _GracefulSupervisor()
+    adopted_default = supmod.WorkerSession(
+        session_id="adopted-default",
+        input_path=str(sample.resolve()),
+        filename="sample.bin",
+        host="127.0.0.1",
+        port=0,
+        process=None,
+        backend="worker",
+        owned=False,
+    )
+    with sup._lock:
+        sup._register_session_locked(adopted_default, str(sample.resolve()))
+    sup._session_is_reachable = lambda _s: True
+
+    res_default = sup.close_session("adopted-default", save=False)
+    assert res_default["worker_closed"] is False
+    assert all(name != "idb_close" for name, _ in sup.tool_calls)
+
+    adopted_force = supmod.WorkerSession(
+        session_id="adopted-force",
+        input_path=str(sample.resolve()),
+        filename="sample.bin",
+        host="127.0.0.1",
+        port=0,
+        process=None,
+        backend="worker",
+        owned=False,
+    )
+    with sup._lock:
+        sup._register_session_locked(adopted_force, str(sample.resolve()))
+
+    res_force = sup.close_session("adopted-force", save=True, force=True)
+    assert res_force["worker_closed"] is True
+    assert ("idb_save", None) in sup.tool_calls
+    assert ("idb_close", {"save": False, "shutdown": True}) in sup.tool_calls
+
+
+def test_close_session_force_never_closes_gui_session(tmp_path):
+    sample = tmp_path / "sample.bin"
+    sample.write_bytes(b"x")
+
+    class _GracefulSupervisor(_FakeSupervisor):
+        def call_worker_tool(self, worker, name, arguments=None, *, timeout=None):
+            if name == "idb_close":
+                self.tool_calls.append((name, arguments))
+                return {"success": True, "closed": True, "saved": False, "shutdown": True}
+            return super().call_worker_tool(worker, name, arguments, timeout=timeout)
+
+    sup = _GracefulSupervisor()
+    gui = supmod.WorkerSession(
+        session_id="gui",
+        input_path=str(sample.resolve()),
+        filename="sample.bin",
+        host="127.0.0.1",
+        port=31337,
+        process=None,
+        backend="gui",
+        owned=False,
+    )
+    with sup._lock:
+        sup._register_session_locked(gui, str(sample.resolve()))
+    sup._session_is_reachable = lambda _s: True
+
+    res = sup.close_session("gui", save=False, force=True)
+    assert res["backend"] == "gui"
+    assert res["worker_closed"] is False
+    assert all(name != "idb_close" for name, _ in sup.tool_calls)

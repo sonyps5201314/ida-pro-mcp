@@ -56,11 +56,21 @@ class IdalibListResult(TypedDict, total=False):
     error: str
 
 
+class IdalibCloseResult(TypedDict, total=False):
+    success: bool
+    closed: bool
+    saved: bool
+    shutdown: bool
+    message: str
+    error: str
+
+
 logger = logging.getLogger(__name__)
 
 IDB_MANAGEMENT_TOOLS = {
     "idb_open",
     "idb_list",
+    "idb_close",
 }
 
 
@@ -100,6 +110,19 @@ def _deregister_from_discovery() -> None:
     _REGISTERED_PORT = None
 
 
+def _schedule_graceful_shutdown(delay: float = 0.05) -> None:
+    def _stop() -> None:
+        # 短暂延迟，确保当前 HTTP JSON-RPC 响应写回客户端后再停止服务
+        time.sleep(delay)
+        _PUMP.stop()
+        try:
+            MCP_SERVER.stop()
+        except Exception:
+            logger.exception("MCP_SERVER.stop() failed during graceful shutdown")
+
+    threading.Thread(target=_stop, daemon=True, name="graceful-stop").start()
+
+
 @tool
 def idb_open(
     input_path: Annotated[str, "Path to the binary file to analyze"],
@@ -115,7 +138,12 @@ def idb_open(
         "Preferred session ID (auto-generated if empty). Ignored if the file is already open.",
     ] = "",
 ) -> IdalibOpenResult:
-    """Open a binary, activate it, and warm up subsystems in one call."""
+    """Open a binary, activate it, and warm up subsystems in one call.
+
+    IMPORTANT: When you are done analyzing, always call idb_close so IDA
+    cleanly packs the database back into .i64/.idb and removes unpacked
+    .id<N>, .nam, and .til working files.
+    """
 
     if _PUMP.active and not _PUMP.on_main_thread():
         # open_database and everything after it must run on the IDA thread.
@@ -167,7 +195,10 @@ def idb_open(
 
 @tool
 def idb_list() -> IdalibListResult:
-    """List open IDA sessions."""
+    """List open IDA sessions.
+
+    Remember to call idb_close for each session when done.
+    """
 
     try:
         manager = get_session_manager()
@@ -175,6 +206,40 @@ def idb_list() -> IdalibListResult:
         return {"sessions": sessions, "count": len(sessions)}
     except Exception as e:
         return {"error": f"Failed to list sessions: {e}"}
+
+
+@tool
+def idb_close(
+    save: Annotated[bool, "Save the database before closing"] = True,
+    shutdown: Annotated[
+        bool,
+        "Exit the worker process after closing the database",
+    ] = False,
+) -> IdalibCloseResult:
+    """Close the active IDA database cleanly so IDA packs it back into .i64/.idb and removes unpacked .id<N>/.nam/.til files."""
+
+    if _PUMP.active and not _PUMP.on_main_thread():
+        return _PUMP.submit(
+            lambda: idb_close(save=save, shutdown=shutdown),
+            label="idb_close",
+        )
+
+    try:
+        manager = get_session_manager()
+        had_sessions = bool(manager.list_sessions())
+        manager.close_all_sessions(save=save)
+        _deregister_from_discovery()
+        if shutdown:
+            _schedule_graceful_shutdown()
+        return {
+            "success": True,
+            "closed": had_sessions,
+            "saved": save if had_sessions else False,
+            "shutdown": shutdown,
+            "message": "Database closed" if had_sessions else "No active database",
+        }
+    except Exception as e:
+        return {"success": False, "error": str(e)}
 
 
 def _install_dispatch_hook() -> None:

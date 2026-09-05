@@ -215,7 +215,7 @@ _Note_: The `idalib` feature was contributed by [Willi Ballenthin](https://githu
 
 ## Headless idalib Session Model
 
-`idalib-mcp` is a supervisor that keeps each open database in its own idalib worker process. Workers register themselves in a host-local discovery directory and outlive the supervisor that spawned them; any subsequent supervisor that wants the same path adopts the running worker. A worker self-exits when no request has hit it for its idle TTL (default 1 hour). Call `idb_close` to release a worker eagerly (freeing a slot toward `--max-workers`), adopted GUI/worker instances are detached rather than killed.
+`idalib-mcp` is a supervisor that keeps each open database in its own idalib worker process. Workers register themselves in a host-local discovery directory and outlive the supervisor that spawned them; any subsequent supervisor that wants the same path adopts the running worker. A worker self-exits when no request has hit it for its idle TTL (default 1 hour). Call `idb_close` to cleanly pack and release a worker eagerly (freeing a slot toward `--max-workers`); adopted GUI/worker instances are detached by default (pass `force=True` to shut down an adopted headless worker).
 
 `idb_open` picks the backend via its `mode` parameter:
 
@@ -246,7 +246,7 @@ xrefs_to("ImportantExport", database="library")
 
 - `idb_open(input_path, mode="prefer_headless", run_auto_analysis=True, build_caches=True, init_hexrays=True, preferred_session_id="")`: Open a binary, warm up subsystems (strings cache, Hex-Rays), and return its session ID. If a worker or GUI for this path is already running on the host, that instance is adopted and `preferred_session_id` is ignored.
 - `idb_list()`: List open sessions and running GUI IDA instances. Each entry has `adopted` (True if this supervisor manages it, False for GUIs/workers discovered but not yet opened via `idb_open`), `backend` (`worker` or `gui`), `is_active`, and process IDs. `input_path` is the original binary path accepted by `idb_open`; `idb_path` is the `.i64`/`.idb` database path and must not be passed to `idb_open`. For an unadopted discovery entry, `session_id` is `null`; call `idb_open(input_path, mode="prefer_gui")` first to obtain a session ID for database tools. Legacy GUI registrations that do not expose a recoverable original file return `input_path: null`.
-- `idb_close(database, save=True)`: Save (optionally), unregister the session, and terminate its owned worker, freeing a slot toward `--max-workers`. Adopted GUI/worker instances are detached, not killed.
+- `idb_close(database, save=True, force=False)`: Save (optionally), unregister the session, and cleanly close its owned worker database (packing `.id<N>/.nam/.til` back into `.i64`/`.idb` and freeing a slot toward `--max-workers`). Adopted GUI/worker instances are detached by default; pass `force=True` to also shut down an adopted headless worker (GUI IDA instances are never closed).
 - `idb_save(session_id, path="")`: Save a session's IDB to disk. Forwarded as a regular worker tool (`database=<id>` injected) — same signature in both backends.
 - Per-database health: call `server_health(database=<id>)` (forwarded). `idb_list()` reports `is_active` from the supervisor's TCP/RPC probe.
 

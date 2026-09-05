@@ -18,12 +18,15 @@ class _FakeIdapro(types.ModuleType):
     def __init__(self):
         super().__init__("idapro")
         self.events: list[tuple] = []
+        self.close_saves: list[bool] = []
 
     def open_database(self, path, run_auto_analysis=False):
         self.events.append(("open", path))
         return 0  # 0 == success; the manager treats a truthy return as failure
 
     def close_database(self, *args, **kwargs):
+        save = args[0] if args else kwargs.get("save", True)
+        self.close_saves.append(bool(save))
         self.events.append(("close",))
 
 
@@ -144,3 +147,23 @@ def test_close_all_sessions_invalidates_strings_cache(session_env, tmp_path):
     session_env.manager.close_all_sessions()
 
     assert session_env.spy.invalidations >= 1
+
+
+def test_close_session_forwards_save_flag(session_env, tmp_path):
+    a = _make_binary(tmp_path, "a.bin")
+    sid = session_env.manager.open_binary(a, run_auto_analysis=False)
+    session_env.idapro.close_saves.clear()
+
+    session_env.manager.close_session(sid, save=False)
+
+    assert session_env.idapro.close_saves == [False]
+
+
+def test_close_all_sessions_forwards_save_flag(session_env, tmp_path):
+    a = _make_binary(tmp_path, "a.bin")
+    session_env.manager.open_binary(a, run_auto_analysis=False)
+    session_env.idapro.close_saves.clear()
+
+    session_env.manager.close_all_sessions(save=False)
+
+    assert session_env.idapro.close_saves == [False]

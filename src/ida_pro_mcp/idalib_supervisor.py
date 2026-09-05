@@ -181,6 +181,7 @@ class IdalibCloseResult(TypedDict, total=False):
     session_id: str
     backend: str
     owned: bool
+    worker_closed: bool
     saved: bool | None
     save_error: str
     message: str
@@ -339,9 +340,61 @@ class IdalibSupervisor:
             proc.kill()
             proc.wait(timeout=5)
 
+    def _wait_worker_port_closed(self, session: WorkerSession, timeout: float = 2.0) -> None:
+        if session.port <= 0:
+            return
+        deadline = time.monotonic() + max(0.0, timeout)
+        while time.monotonic() < deadline:
+            try:
+                with socket.create_connection((session.host, session.port), timeout=0.2):
+                    pass
+            except OSError:
+                return
+            time.sleep(0.05)
+
+    def _graceful_close_worker(self, session: WorkerSession, *, save: bool) -> bool:
+        try:
+            result = self.call_worker_tool(
+                session,
+                "idb_close",
+                {"save": save, "shutdown": True},
+                timeout=30.0,
+            )
+        except Exception:
+            logger.debug(
+                "Graceful idb_close RPC failed for session %s; falling back to terminate",
+                session.session_id,
+                exc_info=True,
+            )
+            return False
+        if not isinstance(result, dict) or result.get("error") or not result.get("success"):
+            if isinstance(result, dict) and result.get("error"):
+                logger.warning(
+                    "Worker idb_close returned error for session %s: %s",
+                    session.session_id,
+                    result["error"],
+                )
+            return False
+
+        proc = session.process
+        if proc is not None:
+            if proc.poll() is None:
+                try:
+                    proc.wait(timeout=10)
+                except Exception:
+                    self._terminate_worker(session)
+        else:
+            self._wait_worker_port_closed(session)
+        return True
+
     @staticmethod
     def _partial_database_paths(input_path: str) -> tuple[Path, ...]:
         base = Path(input_path)
+        if base.suffix.lower() in (".i64", ".idb"):
+            return tuple(
+                base.with_suffix(ext)
+                for ext in PARTIAL_DATABASE_EXTENSIONS
+            )
         return tuple(
             base.with_name(base.name + ext)
             for ext in PARTIAL_DATABASE_EXTENSIONS
@@ -361,6 +414,7 @@ class IdalibSupervisor:
         input_path: str,
         *,
         preserve: set[Path] | None = None,
+        retry_timeout: float = 1.5,
     ) -> None:
         """Remove leftover unpacked IDA database parts after a failed/aborted open.
 
@@ -372,14 +426,29 @@ class IdalibSupervisor:
         unpacked parts that predated this open attempt are kept.
         """
         preserved = preserve or set()
-        for part in cls._partial_database_paths(input_path):
-            if part in preserved:
-                continue
-            try:
-                if part.exists():
-                    part.unlink()
-            except OSError:
-                pass
+        pending = [
+            part
+            for part in cls._partial_database_paths(input_path)
+            if part not in preserved and part.exists()
+        ]
+        if not pending:
+            return
+        deadline = time.monotonic() + max(0.0, retry_timeout)
+        while pending:
+            remaining: list[Path] = []
+            for part in pending:
+                try:
+                    if part.exists():
+                        part.unlink()
+                except OSError:
+                    if part.exists():
+                        remaining.append(part)
+            if not remaining or time.monotonic() >= deadline:
+                break
+            pending = remaining
+            # Windows 强杀 venv 启动器后，内层 python 进程通过 Job Object 异步退出，
+            # 短暂重试可等待其释放 .id<N>/.nam 句柄。
+            time.sleep(0.05)
 
     def shutdown(self) -> None:
         """Forget local session state without killing persistent workers.
@@ -1180,16 +1249,28 @@ class IdalibSupervisor:
             session.last_accessed = datetime.now()
             return session
 
-    def close_session(self, database: str, *, save: bool = True) -> IdalibCloseResult:
-        """Save (optionally), unregister, and terminate a session's owned worker.
+    def close_session(
+        self,
+        database: str,
+        *,
+        save: bool = True,
+        force: bool = False,
+    ) -> IdalibCloseResult:
+        """Save (optionally), unregister, and cleanly close a session's worker.
 
-        Adopted GUI/worker instances (``owned`` is False) are detached rather
-        than killed: they keep running so another supervisor can adopt them.
+        Owned workers are asked to run ``idapro.close_database`` and exit cleanly
+        so IDA packs unpacked ``.id<N>/.nam/.til`` files back into ``.i64/.idb``.
+        Adopted GUI/worker instances (``owned`` is False) are detached by default
+        so another supervisor can keep using them; pass ``force=True`` to also
+        shut down an adopted headless worker (GUI instances are never closed).
         """
         session = self.peek_session(database)
+        should_close_worker = session.backend == "worker" and (session.owned or force)
+        reachable = self._session_is_reachable(session)
+
         saved: bool | None = None
         save_error: str | None = None
-        if save and self._session_is_reachable(session):
+        if save and reachable:
             try:
                 result = self.call_worker_tool(session, "idb_save")
                 if isinstance(result, dict):
@@ -1202,18 +1283,31 @@ class IdalibSupervisor:
         with self._lock:
             if self.sessions.get(database) is session:
                 self._unregister_session_locked(database)
-        self._terminate_worker(session)
-        if saved and session.owned:
-            # The worker is SIGTERM'd without a clean close_database(), so the
-            # working files it unpacked stay behind; the save above already
-            # rewrote the packed database.
-            self._cleanup_partial_database(session.input_path)
+
+        worker_closed = False
+        if should_close_worker:
+            closed_cleanly = False
+            if reachable:
+                # 若 idb_save 已成功，.i64 已经是最新的，传 save=False 让 IDA 直接清理展开文件避免二次打包
+                close_save = bool(save and not saved and save_error is None)
+                closed_cleanly = self._graceful_close_worker(session, save=close_save)
+            if closed_cleanly:
+                worker_closed = True
+            elif session.owned:
+                self._terminate_worker(session)
+                worker_closed = True
+                if saved:
+                    # The worker was hard-terminated without a clean close_database(),
+                    # so remove the working files it unpacked; the save above already
+                    # rewrote the packed database.
+                    self._cleanup_partial_database(session.input_path)
 
         info: IdalibCloseResult = {
             "success": True,
             "session_id": database,
             "backend": session.backend,
             "owned": session.owned,
+            "worker_closed": worker_closed,
             "saved": saved,
             "message": f"Session closed: {session.filename} ({database})",
         }
@@ -1386,7 +1480,14 @@ def idb_open(
         str, "Preferred session ID (auto-generated if empty). Ignored if the file is already open in a GUI or worker session."
     ] = "",
 ) -> IdalibOpenResult:
-    """Open a binary and warm it up. Returns the existing session if the file is already open under the supervisor; otherwise creates one according to `mode`."""
+    """Open a binary and warm it up. Returns the existing session if the file is already open under the supervisor; otherwise creates one according to `mode`.
+
+    IMPORTANT: When you are done analyzing, always call idb_close so IDA
+    cleanly packs the database back into .i64/.idb and removes unpacked
+    .id<N>, .nam, and .til working files. If the session was adopted from an
+    existing headless worker (owned=False) and no other client is using it,
+    pass force=True to shut it down immediately.
+    """
     sup = _require_supervisor()
     try:
         session = sup.open_session(
@@ -1418,6 +1519,8 @@ def idb_list() -> IdalibListResult:
     calling database tools. ``input_path`` is the original file accepted by
     ``idb_open``; ``idb_path`` is the IDA database path and must not be passed
     to ``idb_open``.
+
+    Remember to call ``idb_close`` for each session when done.
     """
     sup = _require_supervisor()
     try:
@@ -1431,15 +1534,21 @@ def idb_list() -> IdalibListResult:
 def idb_close(
     database: Annotated[str, "Session ID returned by idb_open (see idb_list)."],
     save: Annotated[bool, "Save the database before closing"] = True,
+    force: Annotated[
+        bool,
+        "Also shut down an adopted headless worker (owned=False) so unpacked .id<N>/.nam/.til files are packed back immediately. Never closes GUI IDA instances.",
+    ] = False,
 ) -> IdalibCloseResult:
     """
     Close a session: optionally save it, unregister it from the supervisor, and
-    terminate its owned worker (freeing a worker slot). Adopted GUI/worker instances
-    are detached, not killed.
+    cleanly close its owned worker (packing .id<N>/.nam/.til back into .i64/.idb
+    and freeing a worker slot). Adopted GUI/worker instances are detached by
+    default; pass force=True to also shut down an adopted headless worker (GUI
+    IDA instances are never closed).
     """
     sup = _require_supervisor()
     try:
-        return sup.close_session(database, save=save)
+        return sup.close_session(database, save=save, force=force)
     except Exception as e:
         return {"error": str(e)}
 

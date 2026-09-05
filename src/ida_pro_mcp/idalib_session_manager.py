@@ -106,7 +106,7 @@ class IDASessionManager:
             logger.info(f"Session created: {session_id} for {input_path.name}")
             return session_id
 
-    def close_session(self, session_id: str) -> bool:
+    def close_session(self, session_id: str, *, save: bool = True) -> bool:
         """Close a specific session and its database."""
         with self._lock:
             if session_id not in self._sessions:
@@ -117,7 +117,7 @@ class IDASessionManager:
             logger.info(f"Closing session: {session_id} ({session.input_path.name})")
 
             if self._active_session_id == session_id:
-                self._close_active_database()
+                self._close_active_database(save=save)
 
             del self._sessions[session_id]
             logger.info(f"Session closed: {session_id}")
@@ -149,12 +149,12 @@ class IDASessionManager:
         with self._lock:
             return self._sessions.get(session_id)
 
-    def close_all_sessions(self):
+    def close_all_sessions(self, *, save: bool = True):
         """Close all sessions and databases."""
         with self._lock:
             logger.info(f"Closing all {len(self._sessions)} sessions")
 
-            self._close_active_database()
+            self._close_active_database(save=save)
 
             self._sessions.clear()
             logger.info("All sessions closed")
@@ -175,10 +175,14 @@ class IDASessionManager:
         if idapro.open_database(input_path, run_auto_analysis=run_auto_analysis):
             raise RuntimeError(f"Failed to open database: {input_path}")
 
-    def _close_active_database(self) -> None:
+    def _close_active_database(self, *, save: bool = True) -> None:
         if self._active_session_id is not None:
-            logger.debug("Closing active database (session: %s)", self._active_session_id)
-            idapro.close_database()
+            logger.debug(
+                "Closing active database (session: %s, save: %s)",
+                self._active_session_id,
+                save,
+            )
+            idapro.close_database(save)
             self._active_session_id = None
 
         # The strings cache is process-global, so drop it on every DB change or
