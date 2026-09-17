@@ -5,7 +5,8 @@
       "args": [
         "run",
         "idalib-mcp",
-        "--stdio"
+        "--stdio",
+        "--unsafe"
       ],
       "cwd": ".",
       "env_vars": [
