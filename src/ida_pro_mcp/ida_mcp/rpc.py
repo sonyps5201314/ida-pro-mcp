@@ -155,7 +155,7 @@ def _limit_output_response(response: dict) -> dict:
 
     content = [{
         "type": "text",
-        "text": json.dumps(preview, separators=(",", ":")),
+        "text": json.dumps(preview, separators=(",", ":"), ensure_ascii=False),
     }, {
         "type": "text",
         "text": download_meta["download_hint"],

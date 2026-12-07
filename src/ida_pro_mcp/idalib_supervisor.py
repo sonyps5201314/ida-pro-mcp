@@ -26,6 +26,11 @@ from pathlib import Path
 from threading import RLock
 from typing import Annotated, Any, Required, TypedDict
 
+from .plain_text import (
+    format_plain_text_rpc_response,
+    strip_plain_text_output_schema,
+)
+
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +72,15 @@ def _env_int(name: str, default: int) -> int:
         return int(os.environ.get(name, "").strip() or default)
     except ValueError:
         return default
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.environ.get(name, "").strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    return default
 
 
 # A worker cannot answer a ping while a tool occupies its IDA main thread, so
@@ -244,10 +258,12 @@ class IdalibSupervisor:
         *,
         max_workers: int = 4,
         worker_args: list[str] | None = None,
+        plain_text: bool = False,
     ):
         self.mcp = mcp
         self.max_workers = max_workers
         self.worker_args = worker_args or []
+        self.plain_text = plain_text
         self.sessions: dict[str, WorkerSession] = {}
         self.path_to_session: dict[str, str] = {}
         self._schema_worker: WorkerSession | None = None
@@ -1396,6 +1412,8 @@ class IdalibSupervisor:
         tools = response.get("result", {}).get("tools", [])
         filtered = [t for t in tools if t.get("name") not in IDB_MANAGEMENT_TOOLS]
         injected = [self._inject_database_arg(t) for t in filtered]
+        if self.plain_text:
+            injected = [strip_plain_text_output_schema(t) for t in injected]
         with self._lock:
             self._tools_cache[cache_key] = injected
         return copy.deepcopy(injected)
@@ -1438,7 +1456,7 @@ def _require_supervisor() -> IdalibSupervisor:
 
 def _call_tool_result(result: Any, *, is_error: bool = False) -> dict:
     response: dict[str, Any] = {
-        "content": [{"type": "text", "text": json.dumps(result, separators=(",", ":"))}],
+        "content": [{"type": "text", "text": json.dumps(result, separators=(",", ":"), ensure_ascii=False)}],
         "isError": is_error,
     }
     if not is_error:
@@ -1592,9 +1610,12 @@ def _handle_tools_call(request_obj: dict[str, Any]) -> dict[str, Any] | None:
     forwarded = copy.deepcopy(request_obj)
     forwarded.setdefault("params", {})["arguments"] = arguments
     try:
-        return sup._worker_rpc(
+        response = sup._worker_rpc(
             session, forwarded, timeout=WORKER_CALL_TIMEOUT_SEC or None
         )
+        if sup.plain_text:
+            response = format_plain_text_rpc_response(tool_name, response)
+        return response
     except socket.timeout:
         return _jsonrpc_result(
             request_id,
@@ -1689,6 +1710,16 @@ def main() -> None:
         default=_env_int("IDA_MCP_MAX_WORKERS", 4),
         help="Maximum simultaneous idalib worker databases (0 = unlimited, default: 4).",
     )
+    parser.add_argument(
+        "--plain-text",
+        action=argparse.BooleanOptionalAction,
+        default=_env_bool("IDA_MCP_PLAIN_TEXT", True),
+        help=(
+            "Format text-heavy tool results (decompile, disasm, py_eval, py_exec_file, search_text) "
+            "as unescaped plain text instead of JSON strings (default: enabled; override with --no-plain-text "
+            "or IDA_MCP_PLAIN_TEXT=0)."
+        ),
+    )
     parser.add_argument("input_path", type=Path, nargs="?", help="Optional binary to open on startup.")
     args = parser.parse_args()
 
@@ -1707,6 +1738,7 @@ def main() -> None:
         mcp,
         max_workers=args.max_workers,
         worker_args=worker_args,
+        plain_text=args.plain_text,
     )
     mcp.registry.dispatch = dispatch_supervisor
 

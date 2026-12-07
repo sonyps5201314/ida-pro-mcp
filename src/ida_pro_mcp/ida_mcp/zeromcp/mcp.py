@@ -1071,7 +1071,7 @@ class McpServer:
 
             result = tool_response.get("result") if tool_response else None
             return {
-                "content": [{"type": "text", "text": json.dumps(result, separators=(",", ":"))}],
+                "content": [{"type": "text", "text": json.dumps(result, separators=(",", ":"), ensure_ascii=False)}],
                 "structuredContent": result if isinstance(result, dict) else {"result": result},
                 "isError": False,
             }
@@ -1160,7 +1160,7 @@ class McpServer:
                         "contents": [{
                             "uri": uri,
                             "mimeType": "application/json",
-                            "text": json.dumps({"error": error.get("message", "Unknown error")}, separators=(",", ":")),
+                            "text": json.dumps({"error": error.get("message", "Unknown error")}, separators=(",", ":"), ensure_ascii=False),
                         }],
                         "isError": True,
                     }
@@ -1170,7 +1170,7 @@ class McpServer:
                     "contents": [{
                         "uri": uri,
                         "mimeType": "application/json",
-                        "text": json.dumps(result, separators=(",", ":")),
+                        "text": json.dumps(result, separators=(",", ":"), ensure_ascii=False),
                     }]
                 }
 
@@ -1183,7 +1183,7 @@ class McpServer:
                 "text": json.dumps({
                     "error": f"Resource not found: {uri}",
                     "available_patterns": available,
-                }, separators=(",", ":")),
+                }, separators=(",", ":"), ensure_ascii=False),
             }],
             "isError": True,
         }
@@ -1225,7 +1225,7 @@ class McpServer:
 
         # Convert non-string results to JSON
         if not isinstance(result, str):
-            result = json.dumps(result, separators=(",", ":"))
+            result = json.dumps(result, separators=(",", ":"), ensure_ascii=False)
         return {
             "messages": [
                 {
