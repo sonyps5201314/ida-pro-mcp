@@ -4,8 +4,40 @@ Format: one tool name per line; ``#`` starts a comment; blank lines are ignored.
 Passed to ``idalib-mcp --profile PATH`` or exported from ``/config.html``.
 """
 
+import logging
+import os
 from pathlib import Path
 from typing import Iterable
+
+logger = logging.getLogger(__name__)
+
+
+def env_profile_path(env_var: str = "IDA_MCP_PROFILE") -> Path | None:
+    raw = os.environ.get(env_var, "").strip()
+    return Path(raw) if raw else None
+
+
+def resolve_profile_path(profile: Path) -> Path:
+    if profile.is_absolute() or profile.exists():
+        return profile.resolve()
+    repo_candidate = Path(__file__).resolve().parents[3] / profile
+    if repo_candidate.exists():
+        return repo_candidate.resolve()
+    return profile
+
+
+def load_default_profile(
+    env_var: str = "IDA_MCP_PROFILE",
+) -> tuple[set[str] | None, Path | None]:
+    raw_path = env_profile_path(env_var)
+    if raw_path is None:
+        return None, None
+    resolved = resolve_profile_path(raw_path)
+    try:
+        return load_profile(resolved), resolved
+    except (OSError, UnicodeDecodeError) as e:
+        logger.warning("Failed to load default profile %s: %s", resolved, e)
+        return None, None
 
 
 def parse_profile(text: str) -> set[str]:

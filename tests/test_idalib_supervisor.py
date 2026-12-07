@@ -1752,3 +1752,21 @@ def test_close_session_force_never_closes_gui_session(tmp_path):
     assert res["backend"] == "gui"
     assert res["worker_closed"] is False
     assert all(name != "idb_close" for name, _ in sup.tool_calls)
+
+
+def test_env_profile_and_resolve_profile_path(monkeypatch, tmp_path):
+    monkeypatch.delenv("IDA_MCP_PROFILE", raising=False)
+    assert supmod._env_profile() is None
+
+    for disabled in ("", "   "):
+        monkeypatch.setenv("IDA_MCP_PROFILE", disabled)
+        assert supmod._env_profile() is None
+
+    monkeypatch.setenv("IDA_MCP_PROFILE", "profiles/daily.txt")
+    assert supmod._env_profile() == Path("profiles/daily.txt")
+
+    # 即使切换工作目录，相对路径 profiles/daily.txt 仍能回退定位到仓库内文件
+    monkeypatch.chdir(tmp_path)
+    resolved = supmod._resolve_profile_path(Path("profiles/daily.txt"))
+    assert resolved.is_file()
+    assert resolved.name == "daily.txt"

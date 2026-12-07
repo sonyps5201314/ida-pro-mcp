@@ -1,0 +1,39 @@
+# 日常逆向分析与修改精简清单（27 个工具，结合 Codex + Antigravity 历史调用筛选）
+# 其余低频/批量操作由 py_eval / py_exec_file 兜底。
+#
+# 用法: idalib-mcp --unsafe --profile profiles/daily.txt
+
+# --- 会话管理 ---
+idb_open
+idb_list
+idb_close
+idb_save
+server_health
+
+# --- 核心分析与查询 ---
+decompile
+disasm
+lookup_funcs
+func_query
+xrefs_to
+callees
+search_text
+find_regex
+find_bytes
+basic_blocks
+stack_frame
+imports_query
+get_bytes
+type_inspect
+
+# --- 核心修改与标注 ---
+rename
+declare_type
+set_type
+set_comments
+set_ignore_micro
+force_recompile
+
+# --- Python 逃生舱 ---
+py_eval
+py_exec_file

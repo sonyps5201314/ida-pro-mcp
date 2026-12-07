@@ -4,10 +4,11 @@ import logging
 import re
 import ida_netnode
 from urllib.parse import urlparse, parse_qs
-from typing import TypeVar, cast
+from typing import Iterable, TypeVar, cast
 from http.server import HTTPServer
+from pathlib import Path
 
-from .profile import dump_profile, parse_profile
+from .profile import dump_profile, load_default_profile, parse_profile
 from .sync import idasync
 from .rpc import (
     McpRpcRegistry,
@@ -48,12 +49,33 @@ def config_json_set(key: str, value):
     node.setblob(json_blob, 0, "C")
 
 
+def _is_gui_mode() -> bool:
+    try:
+        import ida_kernwin
+
+        return bool(ida_kernwin.is_idaq())
+    except Exception:
+        return True
+
+
+def _default_enabled_tools(
+    tool_names: Iterable[str],
+) -> tuple[dict[str, bool], Path | None]:
+    whitelist, profile_path = load_default_profile()
+    if whitelist is None:
+        return {name: True for name in tool_names}, None
+    return {name: name in whitelist for name in tool_names}, profile_path
+
+
 def handle_enabled_tools(registry: McpRpcRegistry, config_key: str):
     """Changed to registry to enable configured tools, returns original tools."""
     original_tools = registry.methods.copy()
-    enabled_tools = config_json_get(
-        config_key, {name: True for name in original_tools.keys()}
-    )
+    if _is_gui_mode():
+        default_enabled, _ = _default_enabled_tools(original_tools.keys())
+    else:
+        # headless idalib_server 由 --profile 统一筛选，此处不提前裁剪避免与显式 --profile 冲突
+        default_enabled = {name: True for name in original_tools.keys()}
+    enabled_tools = config_json_get(config_key, default_enabled.copy())
     original_enabled_tools = enabled_tools.copy()
     new_tools = [name for name in original_tools if name not in enabled_tools]
 
@@ -63,7 +85,7 @@ def handle_enabled_tools(registry: McpRpcRegistry, config_key: str):
             enabled_tools.pop(name)
 
     if new_tools:
-        enabled_tools.update({name: True for name in new_tools})
+        enabled_tools.update({name: default_enabled.get(name, True) for name in new_tools})
 
     if enabled_tools != original_enabled_tools:
         config_json_set(config_key, enabled_tools)
@@ -336,6 +358,7 @@ input[type="submit"]:hover {
     document.querySelectorAll('input[data-tool]').forEach(cb => {
         if (mode === 'all') cb.checked = true;
         else if (mode === 'none') cb.checked = false;
+        else if (mode === 'default') cb.checked = cb.hasAttribute('data-default');
         else if (mode === 'disable-unsafe' && cb.hasAttribute('data-unsafe')) cb.checked = false;
     });
   }
@@ -370,10 +393,19 @@ input[type="submit"]:hover {
             body += f'<label><input type="radio" name="cors_policy" value="{html.escape(value)}" {checked}><span class="tooltip" title="{html.escape(tooltip)}">{html.escape(label)}</span></label>'
         body += "<br><input type='submit' value='Save'>"
 
-        quick_select = """<p style="font-size: 0.9rem; margin: 0.5rem 0;">
+        default_enabled, default_profile_path = _default_enabled_tools(
+            ORIGINAL_TOOLS.keys()
+        )
+        default_tooltip = (
+            f"Restore default selection from profile: {default_profile_path}"
+            if default_profile_path is not None
+            else "Restore default selection (all tools; IDA_MCP_PROFILE is not set)"
+        )
+        quick_select = f"""<p style="font-size: 0.9rem; margin: 0.5rem 0;">
   Select:
   <a href="#" onclick="setTools('all'); return false;">All</a> ·
   <a href="#" onclick="setTools('none'); return false;">None</a> ·
+  <a href="#" title="{html.escape(default_tooltip)}" onclick="setTools('default'); return false;">Default</a> ·
   <a href="#" onclick="setTools('disable-unsafe'); return false;">Disable unsafe</a>
 </p>"""
 
@@ -391,7 +423,8 @@ input[type="submit"]:hover {
             unsafe_prefix = "⚠️ " if name in MCP_UNSAFE else ""
             checked = " checked" if name in self.mcp_server.tools.methods else ""
             unsafe_attr = " data-unsafe" if name in MCP_UNSAFE else ""
-            body += f"<label><input type='checkbox' name='{html.escape(name)}' value='{html.escape(name)}'{checked}{unsafe_attr} data-tool>{unsafe_prefix}{html.escape(name)}: {html.escape(description)}</label>"
+            default_attr = " data-default" if default_enabled.get(name, True) else ""
+            body += f"<label><input type='checkbox' name='{html.escape(name)}' value='{html.escape(name)}'{checked}{unsafe_attr}{default_attr} data-tool>{unsafe_prefix}{html.escape(name)}: {html.escape(description)}</label>"
         body += quick_select
         body += "<br><input type='submit' value='Save'>"
 

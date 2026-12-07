@@ -83,6 +83,20 @@ def _env_bool(name: str, default: bool) -> bool:
     return default
 
 
+def _env_profile(name: str = "IDA_MCP_PROFILE") -> Path | None:
+    raw = os.environ.get(name, "").strip()
+    return Path(raw) if raw else None
+
+
+def _resolve_profile_path(profile: Path) -> Path:
+    if profile.is_absolute() or profile.exists():
+        return profile.resolve()
+    repo_candidate = Path(__file__).resolve().parents[2] / profile
+    if repo_candidate.exists():
+        return repo_candidate.resolve()
+    return profile
+
+
 # A worker cannot answer a ping while a tool occupies its IDA main thread, so
 # probing must separate "process gone" (reap) from "alive but busy" (wait).
 WORKER_TCP_HEALTH_TIMEOUT_SEC = _env_float("IDA_MCP_HEALTH_TCP_TIMEOUT", 2.0)
@@ -1700,9 +1714,12 @@ def main() -> None:
     parser.add_argument(
         "--profile",
         type=Path,
-        default=None,
+        default=_env_profile(),
         metavar="PATH",
-        help="Restrict worker tools to names listed in a profile file.",
+        help=(
+            "Restrict worker tools to names listed in a profile file "
+            "(also configurable via IDA_MCP_PROFILE)."
+        ),
     )
     parser.add_argument(
         "--max-workers",
@@ -1731,7 +1748,7 @@ def main() -> None:
     if args.unsafe:
         worker_args.append("--unsafe")
     if args.profile is not None:
-        worker_args.extend(["--profile", str(args.profile)])
+        worker_args.extend(["--profile", str(_resolve_profile_path(args.profile))])
 
     global supervisor
     supervisor = IdalibSupervisor(

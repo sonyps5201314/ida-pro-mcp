@@ -6,7 +6,9 @@
         "run",
         "idalib-mcp",
         "--stdio",
-        "--unsafe"
+        "--unsafe",
+        "--profile",
+        "profiles/daily.txt"
       ],
       "cwd": ".",
       "env_vars": [
@@ -20,6 +22,7 @@
         "IDA_MCP_MAX_WORKERS",
         "IDA_MCP_OPEN_TIMEOUT",
         "IDA_MCP_PLAIN_TEXT",
+        "IDA_MCP_PROFILE",
         "IDA_MCP_TOOL_TIMEOUT_SEC",
         "IDA_MCP_URL",
         "IDA_MCP_WEDGED_GRACE_SEC",
