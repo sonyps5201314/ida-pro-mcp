@@ -33,6 +33,8 @@ def test_format_decompile_preserves_raw_code_and_refs():
     )
 
     assert rendered is not None
+    assert rendered.startswith("```c\n")
+    assert rendered.endswith("\n```")
     assert "// decompile 0x140001000 | lines 1-5/5 | done\n" in rendered
     assert code in rendered
     assert '\\"' not in rendered
@@ -53,12 +55,13 @@ def test_format_decompile_pagination_and_error():
         }
     )
     assert page is not None
-    assert page.startswith("// decompile 0x1000 | lines 11-12/20 | next_offset=12\n")
+    assert page.startswith("```c\n// decompile 0x1000 | lines 11-12/20 | next_offset=12\n")
+    assert page.endswith("\n```")
 
     err = format_decompile(
         {"addr": "0x1000", "code": None, "error": "Not a function", "cursor": {"done": True}}
     )
-    assert err == "Error decompiling 0x1000: Not a function"
+    assert err == "```text\nError decompiling 0x1000: Not a function\n```"
 
 
 def test_format_disasm_preserves_ignore_micro_comments_and_refs():
@@ -96,6 +99,8 @@ def test_format_disasm_preserves_ignore_micro_comments_and_refs():
     )
 
     assert rendered is not None
+    assert rendered.startswith("```asm\n")
+    assert rendered.endswith("\n```")
     assert "; disasm main (0x140001000) | seg=.text | instructions=2/10 | next_offset=2" in rendered
     assert "; prototype: int (int argc)" in rendered
     assert "; stack_frame: var_8 (-0x8, size=8, __int64)" in rendered
@@ -105,13 +110,19 @@ def test_format_disasm_preserves_ignore_micro_comments_and_refs():
 
 
 def test_format_python_exec_variants():
-    assert format_python_exec({"result": "", "stdout": "hello\nworld\n", "stderr": ""}) == "hello\nworld"
-    assert format_python_exec({"result": "42", "stdout": "", "stderr": ""}) == "42"
-    assert format_python_exec({"result": "", "stdout": "", "stderr": "Boom\n"}) == "[stderr]\nBoom"
-    assert format_python_exec({"result": "", "stdout": "", "stderr": ""}) == "(no output)"
+    assert format_python_exec({"result": "", "stdout": "hello\nworld\n", "stderr": ""}) == "```text\nhello\nworld\n```"
+    assert format_python_exec({"result": "42", "stdout": "", "stderr": ""}) == "```text\n42\n```"
+    assert format_python_exec({"result": "", "stdout": "", "stderr": "Boom\n"}) == "```text\n[stderr]\nBoom\n```"
+    assert format_python_exec({"result": "", "stdout": "", "stderr": ""}) == "```text\n(no output)\n```"
 
     both = format_python_exec({"result": "ok", "stdout": "line1\n", "stderr": "warn\n"})
-    assert both == "[stdout]\nline1\n\n[result]\nok\n\n[stderr]\nwarn"
+    assert both == "```text\n[stdout]\nline1\n\n[result]\nok\n\n[stderr]\nwarn\n```"
+
+
+def test_code_fence_expands_for_embedded_backticks_and_preserves_angle_brackets():
+    tb = '  File "<string>", line 5, in <module>\n```triple```'
+    rendered = format_python_exec({"result": "", "stdout": "", "stderr": tb})
+    assert rendered == f"````text\n[stderr]\n{tb}\n````"
 
 
 def test_format_search_text():
@@ -130,6 +141,8 @@ def test_format_search_text():
         }
     )
     assert rendered is not None
+    assert rendered.startswith("```text\n")
+    assert rendered.endswith("\n```")
     assert "// search_text | hits=1 | done" in rendered
     assert '0x140001020 [main @ .text]  disasm: mov rax, "abc"' in rendered
 

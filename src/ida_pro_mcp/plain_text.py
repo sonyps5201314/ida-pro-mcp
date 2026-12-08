@@ -8,7 +8,16 @@
 from __future__ import annotations
 
 import copy
+import re
 from typing import Any, Callable
+
+
+def _wrap_code_fence(text: str, lang: str = "") -> str:
+    """用动态长度的 Markdown 围栏代码块包裹文本，避免前端 Markdown 渲染时吞掉换行、缩进或 <tag>。"""
+    body = text.replace("\r\n", "\n").rstrip("\n")
+    max_ticks = max((len(m.group(0)) for m in re.finditer(r"`+", body)), default=0)
+    fence = "`" * max(3, max_ticks + 1)
+    return f"{fence}{lang}\n{body}\n{fence}"
 
 
 def _format_ref(ref: dict[str, Any]) -> str:
@@ -29,8 +38,8 @@ def format_decompile(data: dict[str, Any]) -> str | None:
     code = data.get("code")
     if code is None:
         if error:
-            return f"Error decompiling {addr}: {error}"
-        return f"No pseudocode returned for {addr}."
+            return _wrap_code_fence(f"Error decompiling {addr}: {error}", "text")
+        return _wrap_code_fence(f"No pseudocode returned for {addr}.", "text")
 
     line_count = data.get("line_count")
     total_lines = data.get("total_lines")
@@ -67,7 +76,7 @@ def format_decompile(data: dict[str, Any]) -> str | None:
         if ref_lines:
             sections.append(refs_header + ":\n" + "\n".join(ref_lines))
 
-    return "\n\n".join(sections)
+    return _wrap_code_fence("\n\n".join(sections), "c")
 
 
 def format_disasm(data: dict[str, Any]) -> str | None:
@@ -76,8 +85,8 @@ def format_disasm(data: dict[str, Any]) -> str | None:
     asm = data.get("asm")
     if not isinstance(asm, dict):
         if error:
-            return f"Error disassembling {addr}: {error}"
-        return f"No disassembly returned for {addr}."
+            return _wrap_code_fence(f"Error disassembling {addr}: {error}", "text")
+        return _wrap_code_fence(f"No disassembly returned for {addr}.", "text")
 
     name = asm.get("name") or addr
     start_ea = asm.get("start_ea") or addr
@@ -156,7 +165,7 @@ def format_disasm(data: dict[str, Any]) -> str | None:
             line += "  ; " + " | ".join(annotations)
         out_lines.append(line)
 
-    return "\n".join(out_lines)
+    return _wrap_code_fence("\n".join(out_lines), "asm")
 
 
 def format_python_exec(data: dict[str, Any]) -> str | None:
@@ -170,20 +179,22 @@ def format_python_exec(data: dict[str, Any]) -> str | None:
         if val
     ]
     if not non_empty:
-        return "(no output)"
+        return _wrap_code_fence("(no output)", "text")
     if len(non_empty) == 1:
         label, val = non_empty[0]
         if label == "stderr":
-            return f"[stderr]\n{val.rstrip()}"
-        return val.rstrip("\n")
+            return _wrap_code_fence(f"[stderr]\n{val.rstrip()}", "text")
+        return _wrap_code_fence(val.rstrip("\n"), "text")
 
-    return "\n\n".join(f"[{label}]\n{val.rstrip()}" for label, val in non_empty)
+    return _wrap_code_fence(
+        "\n\n".join(f"[{label}]\n{val.rstrip()}" for label, val in non_empty), "text"
+    )
 
 
 def format_search_text(data: dict[str, Any]) -> str | None:
     error = data.get("error")
     if error:
-        return f"Error in search_text: {error}"
+        return _wrap_code_fence(f"Error in search_text: {error}", "text")
 
     hits = data.get("hits") or []
     count = data.get("n", len(hits))
@@ -219,7 +230,7 @@ def format_search_text(data: dict[str, Any]) -> str | None:
                 prefix = f"{kind}: " if kind else ""
                 out_lines.append(f"  {prefix}{text}")
 
-    return "\n".join(out_lines)
+    return _wrap_code_fence("\n".join(out_lines), "text")
 
 
 PLAIN_TEXT_FORMATTERS: dict[str, Callable[[dict[str, Any]], str | None]] = {
