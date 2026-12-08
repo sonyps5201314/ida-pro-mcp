@@ -487,7 +487,8 @@ def get_string_address_containing(text: str) -> Optional[str]:
         si = idaapi.string_info_t()
         if not idaapi.get_strlist_item(si, i):
             continue
-        raw = idc.get_strlit_contents(si.ea, -1, 0)
+        strtype = si.type if si.type >= 0 else 0
+        raw = idaapi.get_strlit_contents(si.ea, -1, strtype)
         if not raw:
             continue
         try:

@@ -573,9 +573,6 @@ def _resolve_ref_name(ea: int) -> str:
     return ""
 
 
-_STR_CODECS = {0: "utf-8", 1: "utf-16-le", 2: "utf-32-le"}
-
-
 def _resolve_ref(ea: int) -> Ref | None:
     name = _resolve_ref_name(ea)
     if not name:
@@ -586,11 +583,15 @@ def _resolve_ref(ea: int) -> Ref | None:
         strtype = ida_nalt.get_str_type(ea)
         if strtype is None or strtype < 0:
             strtype = ida_nalt.STRTYPE_C
+        # ida_bytes.get_strlit_contents 内部已按 strtype 转为 UTF-8 字节串，不可再次按 UTF-16/UTF-32 解码
         raw = ida_bytes.get_strlit_contents(ea, -1, strtype)
         if raw:
-            codec = _STR_CODECS.get(strtype & 3, "utf-8")
             try:
-                info["string"] = raw.decode(codec, errors="replace")
+                info["string"] = (
+                    raw.decode("utf-8", errors="replace")
+                    if isinstance(raw, bytes)
+                    else str(raw)
+                )
             except Exception:
                 pass
     return info

@@ -8,6 +8,7 @@ import re
 
 from typing import Annotated, NotRequired, TypedDict
 import ida_bytes
+import ida_nalt
 import idaapi
 
 from .rpc import tool
@@ -173,13 +174,21 @@ def get_string(
     for addr in addrs:
         try:
             ea = parse_address(addr)
-            raw = idaapi.get_strlit_contents(ea, -1, 0)
+            flags = ida_bytes.get_flags(ea)
+            strtype = ida_nalt.get_str_type(ea) if ida_bytes.is_strlit(flags) else None
+            if strtype is None or strtype < 0:
+                strtype = ida_nalt.STRTYPE_C
+            raw = ida_bytes.get_strlit_contents(ea, -1, strtype)
             if not raw:
                 results.append(
                     {"addr": addr, "value": None, "error": "No string at address"}
                 )
                 continue
-            value = raw.decode("utf-8", errors="replace")
+            value = (
+                raw.decode("utf-8", errors="replace")
+                if isinstance(raw, bytes)
+                else str(raw)
+            )
             results.append({"addr": addr, "value": value})
         except Exception as e:
             results.append({"addr": addr, "value": None, "error": str(e)})
@@ -205,10 +214,18 @@ def get_global_variable_value_internal(ea: int) -> str:
         size = tif.get_size()
 
     if size == 0 and tif.is_array() and tif.get_array_element().is_decl_char():
-        raw = idaapi.get_strlit_contents(ea, -1, 0)
+        flags = ida_bytes.get_flags(ea)
+        strtype = ida_nalt.get_str_type(ea) if ida_bytes.is_strlit(flags) else None
+        if strtype is None or strtype < 0:
+            strtype = ida_nalt.STRTYPE_C
+        raw = ida_bytes.get_strlit_contents(ea, -1, strtype)
         if not raw:
             return '""'
-        return_string = raw.decode("utf-8", errors="replace").strip()
+        return_string = (
+            raw.decode("utf-8", errors="replace")
+            if isinstance(raw, bytes)
+            else str(raw)
+        ).strip()
         return f'"{return_string}"'
 
     if size in (1, 2, 4, 8):

@@ -1411,17 +1411,25 @@ def extract_function_strings(ea: int) -> list[String]:
         for xref in idautils.XrefsFrom(item_ea, 0):
             if not xref.iscode:
                 # Check if target is a string
-                str_type = ida_nalt.get_str_type(xref.to)
-                if str_type != ida_nalt.STRTYPE_C:
+                flags = ida_bytes.get_flags(xref.to)
+                if not ida_bytes.is_strlit(flags):
                     continue
+                str_type = ida_nalt.get_str_type(xref.to)
+                if str_type is None or str_type < 0:
+                    str_type = ida_nalt.STRTYPE_C
                 try:
-                    str_content = idc.get_strlit_contents(xref.to)
+                    str_content = ida_bytes.get_strlit_contents(xref.to, -1, str_type)
                     if str_content:
+                        text = (
+                            str_content.decode("utf-8", errors="replace")
+                            if isinstance(str_content, bytes)
+                            else str(str_content)
+                        )
                         strings.append(
                             String(
                                 addr=hex(xref.to),
                                 length=len(str_content),
-                                string=str_content.decode("utf-8", errors="replace"),
+                                string=text,
                             )
                         )
                 except Exception:

@@ -2,7 +2,7 @@
 
 import json
 
-from ..framework import test, assert_non_empty
+from ..framework import test, assert_non_empty, get_data_address
 from ..api_analysis import (
     _DECOMPILE_CODE_MAX_CHARS,
     _DECOMPILE_RESULT_MAX_CHARS,
@@ -10,10 +10,12 @@ from ..api_analysis import (
     _attach_decompile_refs,
     _paginate_decompile_code,
     _resolve_insn_scan_ranges,
+    _resolve_ref,
     _scan_insn_ranges,
     _value_to_le_bytes,
     _value_candidates_for_immediate,
 )
+from ..api_memory import get_string
 from ..utils import Ref
 
 
@@ -173,3 +175,48 @@ def test_internal_decompile_refs_fit_result_budget():
     assert len(retained) < len(refs)
     assert result.get("refs_truncated") is True
     assert len(json.dumps(result)) <= _DECOMPILE_RESULT_MAX_CHARS
+
+
+@test()
+def test_internal_wide_string_ref_and_get_string():
+    """UTF-16/UTF-32 string literals decode cleanly without double-decoding mojibake."""
+    import ida_bytes
+    import ida_name
+    import ida_nalt
+
+    data_addr = get_data_address()
+    assert data_addr is not None
+    ea = int(data_addr, 16)
+    orig_name = ida_name.get_ea_name(ea)
+
+    cases = [
+        ("DrvEnableSurface", ida_nalt.STRTYPE_C_16, "utf-16-le"),
+        ("DrvSendPage", ida_nalt.STRTYPE_C_16, "utf-16-le"),
+        ("打印机测试", ida_nalt.STRTYPE_C_16, "utf-16-le"),
+        ("Wide32测试", ida_nalt.STRTYPE_C_32, "utf-32-le"),
+    ]
+    max_len = max(len((text + "\x00").encode(enc)) for text, _, enc in cases)
+    orig_bytes = ida_bytes.get_bytes(ea, max_len)
+    assert orig_bytes is not None and len(orig_bytes) == max_len
+
+    try:
+        for text, strtype, encoding in cases:
+            payload = (text + "\x00").encode(encoding)
+            ida_bytes.del_items(ea, ida_bytes.DELIT_SIMPLE, max_len)
+            ida_bytes.patch_bytes(ea, payload)
+            assert ida_bytes.create_strlit(ea, len(payload), strtype)
+            ida_name.set_name(ea, "test_wide_str_ref", ida_name.SN_FORCE)
+
+            ref = _resolve_ref(ea)
+            assert ref is not None
+            assert ref.get("string") == text, f"got {ref.get('string')!r}, expected {text!r}"
+
+            read_res = get_string(hex(ea))
+            assert read_res and read_res[0].get("value") == text, (
+                f"get_string got {read_res!r}, expected {text!r}"
+            )
+    finally:
+        ida_bytes.del_items(ea, ida_bytes.DELIT_SIMPLE, max_len)
+        for off in range(max_len):
+            ida_bytes.revert_byte(ea + off)
+        ida_name.set_name(ea, orig_name or "", ida_name.SN_FORCE)
